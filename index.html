@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>車位監看</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1b1f24;--mute:#667085;--line:#d9dde3;--ok:#157f3b;--busy:#b54708;--bad:#b42318;--accent:#1d4ed8}
+@media (prefers-color-scheme:dark){:root{--bg:#111418;--card:#1a1f26;--ink:#e8eaed;--mute:#98a2b3;--line:#2d343d;--ok:#4ade80;--busy:#fbbf24;--bad:#f87171;--accent:#7aa2ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Noto Sans TC",sans-serif}
+main{max-width:640px;margin:0 auto;padding:12px}
+h1{font-size:18px;margin:4px 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+.status{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:700}
+.dot{width:14px;height:14px;border-radius:50%;background:var(--mute);flex:none}
+.dot.free{background:var(--ok)}.dot.busy{background:var(--busy)}
+.sub{color:var(--mute);font-size:13px;margin-top:4px;word-break:break-all}
+.stage{position:relative;background:#000;border-radius:10px;overflow:hidden;line-height:0;min-height:120px}
+video{width:100%;height:auto;display:block}
+#overlay{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+button{font:inherit;font-weight:600;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.on{outline:3px solid var(--accent)}
+button.small{padding:4px 10px;font-size:13px}
+button:disabled{opacity:.45}
+label{display:block;font-size:13px;color:var(--mute);margin-top:10px}
+input[type=text],input[type=password],input[type=number]{width:100%;font:inherit;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+summary{font-weight:700;cursor:pointer}
+ol{margin:6px 0 0;padding-left:20px;font-size:14px}
+.stay{border-top:1px solid var(--line);padding:10px 0}
+.stay .head{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.stay .plate{font-weight:700;font-size:17px;font-variant-numeric:tabular-nums}
+.stay .open{color:var(--busy);font-weight:700;font-size:13px}
+.photos{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}
+.photos figure{margin:0;font-size:12px;color:var(--mute);line-height:1.3}
+.photos img{width:100%;border-radius:6px;display:block}
+.msg{font-size:13px;margin-top:8px;min-height:1.2em}
+.msg.err{color:var(--bad)}.msg.good{color:var(--ok)}
+#dark{position:fixed;inset:0;background:#000;color:#333;display:none;align-items:center;justify-content:center;text-align:center;font-size:14px;z-index:9}
+#dark.on{display:flex}
+</style>
+</head>
+<body>
+<main>
+  <h1>車位監看 <span class="sub" id="spotLabel"></span></h1>
+
+  <div class="card">
+    <div class="status"><span class="dot" id="dot"></span><span id="stateText">尚未開始</span></div>
+    <div class="sub" id="stateSub">依下方步驟設定後，按「開始記錄」。</div>
+  </div>
+
+  <div class="card">
+    <div class="stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+    <div class="row">
+      <button class="primary" id="btnCam">1. 開啟鏡頭</button>
+      <button id="btnBay" class="on" disabled>2. 框車位（藍）</button>
+      <button id="btnPlate" disabled>3. 框車牌（黃）</button>
+      <button id="btnRef" disabled>4. 設為空位基準</button>
+      <button id="btnTest" disabled>測試一次</button>
+    </div>
+    <div class="row">
+      <button class="primary" id="btnStart" disabled>開始記錄</button>
+      <button id="btnStop" disabled>停止</button>
+      <button id="btnDark" disabled>黑屏省電</button>
+    </div>
+    <div class="sub" id="readLine">最近一次判斷：—</div>
+    <div class="msg" id="runMsg"></div>
+    <details style="margin-top:8px">
+      <summary>怎麼設定</summary>
+      <ol>
+        <li>開啟鏡頭，把手機固定好。</li>
+        <li>按「框車位」，在畫面上拖曳，框住整個車位。</li>
+        <li>按「框車牌」，框住車牌會出現的位置，越貼近車牌越準。</li>
+        <li>車位是空的時候按「設為空位基準」。手機移動過就要重設。</li>
+        <li>按「測試一次」看判斷結果；有車和沒車各測幾次，必要時調整下方的門檻。</li>
+        <li>按「開始記錄」。之後保持這個頁面開著、螢幕不要關。</li>
+      </ol>
+    </details>
+  </div>
+
+  <div class="card">
+    <div><b>停放紀錄</b>
+      <span style="float:right"><button class="small" id="btnCsv">匯出 CSV</button> <button class="small" id="btnClear">全部清除</button></span>
+    </div>
+    <div class="sub" id="usage"></div>
+    <div id="stays"></div>
+  </div>
+
+  <details class="card" id="settingsBox">
+    <summary>設定</summary>
+    <label>車位名稱<input type="text" id="spot" placeholder="例如：充電位 A"></label>
+    <div class="grid">
+      <label>拍照間隔（秒）<input type="number" id="interval" min="5" max="600"></label>
+      <label>有車門檻（差異值）<input type="number" id="thresh" min="3" max="80"></label>
+      <label>連續幾次有車算進場<input type="number" id="confirmOn" min="1" max="10"></label>
+      <label>連續幾次沒車算離場<input type="number" id="confirmOff" min="1" max="10"></label>
+    </div>
+    <label>Telegram Bot Token（選填，填了才發進離場通知）<input type="password" id="token" autocomplete="off"></label>
+    <label>Telegram Chat ID（選填）<input type="text" id="chat" autocomplete="off"></label>
+    <div class="row"><button id="btnSave">儲存設定</button><button id="btnTg">發送測試通知</button></div>
+    <div class="msg" id="setMsg"></div>
+    <div class="sub">所有照片、紀錄與設定都只存在這支手機的瀏覽器裡。清除瀏覽器資料會一併刪除，重要紀錄請定期匯出。</div>
+  </details>
+</main>
+
+<div id="dark">記錄中<br>點一下回到畫面</div>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+// <logic>
+function lev(a, b) {
+  if (a === b) return 0;
+  const m = a.length, n = b.length;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+// 從 OCR 文字中挑出像車牌的字串（5–7 碼英數、同時含英文字母與數字）
+function extractPlate(text) {
+  const up = String(text || '').toUpperCase();
+  const found = up.match(/[A-Z0-9]{2,4}[-.·•:\s]?[A-Z0-9]{2,4}/g) || [];
+  let best = null;
+  for (const f of found) {
+    const p = f.replace(/[^A-Z0-9]/g, '');
+    if (p.length < 5 || p.length > 7) continue;
+    if (!/[A-Z]/.test(p) || !/[0-9]/.test(p)) continue;
+    if (!best || p.length > best.length) best = p;
+  }
+  return best;
+}
+function bestPlate(votes) { let b = null, c = 0; for (const p in votes) if (votes[p] > c) { b = p; c = votes[p]; } return b; }
+function newState() { return { occupied: false, since: null, lastSeen: null, lastTick: null, sid: null, streakOn: 0, streakOff: 0, firstOn: null, votes: {}, gapMs: 0, alt: null, altCount: 0 }; }
+
+// 狀態機：每拍一張呼叫一次。present＝這張有沒有車，plate＝這張讀到的車號（可為 null）
+function step(st, cfg, present, plate, now) {
+  const ev = [];
+  st.lastTick = now;
+  if (!st.occupied) {
+    if (!present) { st.streakOn = 0; st.votes = {}; return ev; }
+    if (!st.streakOn) st.firstOn = now;
+    st.streakOn++;
+    if (plate) st.votes[plate] = (st.votes[plate] || 0) + 1;
+    if (st.streakOn >= cfg.confirmOn) {
+      Object.assign(st, { occupied: true, since: st.firstOn, lastSeen: now, streakOn: 0, streakOff: 0, sid: 's' + st.firstOn, gapMs: 0, alt: null, altCount: 0 });
+      ev.push({ type: 'arrive', sid: st.sid, at: st.since, plate: bestPlate(st.votes) });
+    }
+    return ev;
+  }
+  if (present) {
+    st.lastSeen = now; st.streakOff = 0;
+    if (plate) {
+      const best = bestPlate(st.votes);
+      if (best && lev(plate, best) > 2) {
+        // 讀到明顯不同的車號：連續三次才視為換了一台車
+        if (st.alt && lev(plate, st.alt) <= 1) st.altCount++; else { st.alt = plate; st.altCount = 1; }
+        if (st.altCount >= 3) {
+          ev.push({ type: 'depart', sid: st.sid, at: now, since: st.since, plate: best, gapMs: st.gapMs });
+          const p = st.alt;
+          Object.assign(st, { since: now, lastSeen: now, sid: 's' + now, gapMs: 0, votes: { [p]: 3 }, alt: null, altCount: 0 });
+          ev.push({ type: 'arrive', sid: st.sid, at: now, plate: p });
+        }
+      } else { st.votes[plate] = (st.votes[plate] || 0) + 1; st.alt = null; st.altCount = 0; }
+    }
+  } else {
+    st.streakOff++;
+    if (st.streakOff >= cfg.confirmOff) {
+      ev.push({ type: 'depart', sid: st.sid, at: st.lastSeen, since: st.since, plate: bestPlate(st.votes), gapMs: st.gapMs });
+      Object.assign(st, newState(), { lastTick: now });
+    }
+  }
+  return ev;
+}
+// 停放結束後要保留哪些照片：頭三張、尾三張、中間每 30 分鐘一張
+function thinKeep(times) {
+  const keep = new Set(), n = times.length; let lastSlot = null;
+  times.forEach((t, i) => {
+    const slot = Math.floor(t / 1800000);
+    if (i < 3 || i >= n - 3 || slot !== lastSlot) { keep.add(t); lastSlot = slot; }
+  });
+  return keep;
+}
+function fmtPlate(p) {
+  if (!p) return '未讀到車號';
+  const m = p.match(/^([A-Z]+)(\d+)$/) || p.match(/^(\d+)([A-Z]+)$/);
+  return m ? m[1] + '-' + m[2] : p;
+}
+function fmtDur(ms) {
+  const min = Math.max(0, Math.round(ms / 60000));
+  const h = Math.floor(min / 60), m = min % 60;
+  return h ? `${h} 小時 ${m} 分` : `${m} 分`;
+}
+// </logic>
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+const pad = n => String(n).padStart(2, '0');
+const fmtTime = t => { const d = new Date(t); return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+function say(id, text, cls) { const el = $(id); el.textContent = text; el.className = 'msg ' + (cls || ''); }
+
+let cfg = Object.assign({ spot: '', interval: 60, thresh: 14, confirmOn: 2, confirmOff: 3, token: '', chat: '' }, store.get('pw2-settings', {}));
+let rois = store.get('pw2-rois', { bay: { x: 0.1, y: 0.25, w: 0.8, h: 0.65 }, plate: { x: 0.3, y: 0.55, w: 0.4, h: 0.15 } });
+let ref = store.get('pw2-ref', null);
+let st = Object.assign(newState(), store.get('pw2-state', {}));
+let stream = null, worker = null, timer = null, busy = false, running = false, wake = null, editing = 'bay';
+const video = $('video'), overlay = $('overlay');
+const work = document.createElement('canvas'), snap = document.createElement('canvas'), tiny = document.createElement('canvas');
+
+// ---- 本機資料庫（照片與停放紀錄）----
+let db = null;
+function openDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('parking-watch', 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      d.createObjectStore('photos', { keyPath: 'k' }).createIndex('sid', 'sid');
+      d.createObjectStore('stays', { keyPath: 'id' });
+    };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+function tx(storeName, mode, fn) {
+  return new Promise((res, rej) => {
+    const t = db.transaction(storeName, mode), s = t.objectStore(storeName); let out;
+    const q = fn(s); if (q) q.onsuccess = () => { out = q.result; };
+    t.oncomplete = () => res(out); t.onerror = t.onabort = () => rej(t.error);
+  });
+}
+const putPhoto = p => tx('photos', 'readwrite', s => s.put(p));
+const delPhoto = k => tx('photos', 'readwrite', s => s.delete(k));
+const photosOf = sid => tx('photos', 'readonly', s => s.index('sid').getAll(sid));
+const putStay = s0 => tx('stays', 'readwrite', s => s.put(s0));
+const getStay = id => tx('stays', 'readonly', s => s.get(id));
+const allStays = () => tx('stays', 'readonly', s => s.getAll());
+
+// ---- 畫面 ----
+function fillForm() {
+  for (const k of ['spot', 'interval', 'thresh', 'confirmOn', 'confirmOff', 'token', 'chat']) $(k).value = cfg[k];
+  $('spotLabel').textContent = cfg.spot;
+}
+function readForm() {
+  const num = (id, lo, hi, d) => Math.min(hi, Math.max(lo, parseInt($(id).value, 10) || d));
+  cfg = { spot: $('spot').value.trim(), interval: num('interval', 5, 600, 60), thresh: num('thresh', 3, 80, 14),
+    confirmOn: num('confirmOn', 1, 10, 2), confirmOff: num('confirmOff', 1, 10, 3), token: $('token').value.trim(), chat: $('chat').value.trim() };
+  store.set('pw2-settings', cfg); fillForm();
+}
+function renderState() {
+  const dot = $('dot');
+  if (!running) { dot.className = 'dot'; $('stateText').textContent = '未在記錄'; $('stateSub').textContent = st.occupied ? `上次停止時車位佔用中（${fmtPlate(bestPlate(st.votes))}）` : '依下方步驟設定後，按「開始記錄」。'; return; }
+  if (st.occupied) {
+    dot.className = 'dot busy'; $('stateText').textContent = `佔用中　${fmtPlate(bestPlate(st.votes))}`;
+    $('stateSub').textContent = `進場 ${fmtTime(st.since)}，已停 ${fmtDur(Date.now() - st.since)}`;
+  } else { dot.className = 'dot free'; $('stateText').textContent = '空位'; $('stateSub').textContent = `每 ${cfg.interval} 秒拍一張，等待車輛進場`; }
+}
+let openSid = null, urls = [];
+async function renderStays() {
+  const box = $('stays'); urls.forEach(u => URL.revokeObjectURL(u)); urls = []; box.textContent = '';
+  let list = []; try { list = await allStays(); } catch (e) {}
+  list.sort((a, b) => b.start - a.start);
+  if (!list.length) { const d = document.createElement('div'); d.className = 'sub'; d.textContent = '還沒有紀錄'; box.appendChild(d); }
+  for (const s of list.slice(0, 200)) {
+    const el = document.createElement('div'); el.className = 'stay';
+    const head = document.createElement('div'); head.className = 'head';
+    const pl = document.createElement('span'); pl.className = 'plate'; pl.textContent = fmtPlate(s.plate);
+    const du = document.createElement('span'); du.className = s.open ? 'open' : 'sub';
+    du.textContent = s.open ? '停放中' : '停 ' + fmtDur(s.end - s.start);
+    head.append(pl, du);
+    const line = document.createElement('div'); line.className = 'sub';
+    line.textContent = `進場 ${fmtTime(s.start)}　離場 ${s.open ? '—' : fmtTime(s.end)}` + (s.gapMs > 60000 ? `　期間記錄中斷 ${fmtDur(s.gapMs)}` : '');
+    const btn = document.createElement('button'); btn.className = 'small'; btn.style.marginTop = '6px';
+    btn.textContent = openSid === s.id ? '收起照片' : '看照片';
+    btn.onclick = () => { openSid = openSid === s.id ? null : s.id; renderStays(); };
+    el.append(head, line, btn);
+    if (openSid === s.id) {
+      const grid = document.createElement('div'); grid.className = 'photos';
+      const ph = (await photosOf(s.id)).sort((a, b) => a.t - b.t);
+      for (const p of ph.slice(0, 60)) {
+        const u = URL.createObjectURL(p.blob); urls.push(u);
+        const f = document.createElement('figure'), im = document.createElement('img'), c = document.createElement('figcaption');
+        im.src = u; im.alt = '';
+        c.textContent = ({ before: '進場前　', after: '離場後　' }[p.tag] || '') + fmtTime(p.t).slice(5);
+        f.append(im, c); grid.appendChild(f);
+      }
+      el.appendChild(grid);
+    }
+    box.appendChild(el);
+  }
+  try { const e = await navigator.storage.estimate(); $('usage').textContent = `共 ${list.length} 筆，照片佔用約 ${(e.usage / 1048576).toFixed(0)} MB`; } catch (e) { $('usage').textContent = `共 ${list.length} 筆`; }
+}
+
+// ---- 框選 ----
+function drawOverlay() {
+  const w = overlay.width = overlay.clientWidth, h = overlay.height = overlay.clientHeight;
+  const c = overlay.getContext('2d'); c.clearRect(0, 0, w, h); c.lineWidth = 3;
+  const b = rois.bay, p = rois.plate;
+  c.setLineDash([8, 6]); c.strokeStyle = '#4aa3ff'; c.strokeRect(b.x * w, b.y * h, b.w * w, b.h * h);
+  c.setLineDash([]); c.strokeStyle = '#ffd54a'; c.strokeRect(p.x * w, p.y * h, p.w * w, p.h * h);
+}
+let drag = null;
+overlay.addEventListener('pointerdown', e => { const r = overlay.getBoundingClientRect(); drag = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; overlay.setPointerCapture(e.pointerId); });
+overlay.addEventListener('pointermove', e => {
+  if (!drag) return; const r = overlay.getBoundingClientRect();
+  const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+  rois[editing] = { x: Math.min(drag.x, x), y: Math.min(drag.y, y), w: Math.abs(x - drag.x), h: Math.abs(y - drag.y) }; drawOverlay();
+});
+overlay.addEventListener('pointerup', () => {
+  if (!drag) return; drag = null;
+  if (rois[editing].w < 0.04 || rois[editing].h < 0.03) rois = store.get('pw2-rois', rois);
+  else { store.set('pw2-rois', rois); if (editing === 'bay' && ref) { ref = null; store.set('pw2-ref', null); say('runMsg', '車位範圍已變更，請在空位時重新按「設為空位基準」', 'err'); } }
+  drawOverlay();
+});
+window.addEventListener('resize', drawOverlay);
+function setEditing(which) { editing = which; $('btnBay').classList.toggle('on', which === 'bay'); $('btnPlate').classList.toggle('on', which === 'plate'); }
+
+// ---- 影像處理 ----
+function bayVector() {
+  const vw = video.videoWidth, vh = video.videoHeight; if (!vw) return null;
+  const b = rois.bay; tiny.width = tiny.height = 32;
+  const c = tiny.getContext('2d', { willReadFrequently: true });
+  c.drawImage(video, b.x * vw, b.y * vh, b.w * vw, b.h * vh, 0, 0, 32, 32);
+  const d = c.getImageData(0, 0, 32, 32).data, v = []; let sum = 0;
+  for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000; v.push(g); sum += g; }
+  const mean = sum / v.length; return v.map(g => Math.round(g - mean));
+}
+function bayDiff() {
+  if (!ref) return null; const v = bayVector(); if (!v) return null;
+  let s = 0; for (let i = 0; i < v.length; i++) s += Math.abs(v[i] - ref[i]); return s / v.length;
+}
+function grabPlate() {
+  const vw = video.videoWidth, vh = video.videoHeight; if (!vw) return null;
+  const p = rois.plate, sw = p.w * vw, sh = p.h * vh;
+  work.width = 640; work.height = Math.max(40, Math.round(sh * 640 / sw));
+  const c = work.getContext('2d', { willReadFrequently: true });
+  c.drawImage(video, p.x * vw, p.y * vh, sw, sh, 0, 0, work.width, work.height);
+  const img = c.getImageData(0, 0, work.width, work.height), d = img.data; let lo = 255, hi = 0;
+  for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000; d[i] = g; if (g < lo) lo = g; if (g > hi) hi = g; }
+  const k = hi > lo ? 255 / (hi - lo) : 1;
+  for (let i = 0; i < d.length; i += 4) { const g = (d[i] - lo) * k; d[i] = d[i + 1] = d[i + 2] = g; }
+  c.putImageData(img, 0, 0); return work;
+}
+async function readPlate() {
+  const c = grabPlate(); if (!c || !worker) return null;
+  for (const psm of ['7', '11']) {
+    await worker.setParameters({ tessedit_pageseg_mode: psm });
+    const { data } = await worker.recognize(c);
+    const p = data.confidence >= 35 ? extractPlate(data.text) : null;
+    if (p) return p;
+  }
+  return null;
+}
+function snapshot(caption) {
+  return new Promise(res => {
+    const vw = video.videoWidth, vh = video.videoHeight; if (!vw) return res(null);
+    const s = Math.min(1, 1280 / vw); snap.width = Math.round(vw * s); snap.height = Math.round(vh * s);
+    const c = snap.getContext('2d'); c.drawImage(video, 0, 0, snap.width, snap.height);
+    const fs = Math.max(16, Math.round(snap.width / 40)); c.font = `600 ${fs}px sans-serif`;
+    const tw = c.measureText(caption).width;
+    c.fillStyle = 'rgba(0,0,0,.65)'; c.fillRect(0, snap.height - fs * 1.8, tw + fs, fs * 1.8);
+    c.fillStyle = '#fff'; c.fillText(caption, fs / 2, snap.height - fs * 0.55);
+    snap.toBlob(b => res(b), 'image/jpeg', 0.7);
+  });
+}
+
+// ---- Telegram（選填）----
+const outbox = []; let flushing = false;
+async function tgSend(item) {
+  const f = new FormData(); f.append('chat_id', cfg.chat);
+  if (item.blob) { f.append('caption', item.text); f.append('photo', item.blob, 'parking.jpg'); } else f.append('text', item.text);
+  let r; try { r = await fetch(`https://api.telegram.org/bot${cfg.token}/${item.blob ? 'sendPhoto' : 'sendMessage'}`, { method: 'POST', body: f }); } catch (e) { throw new Error('網路連線失敗'); }
+  const j = await r.json().catch(() => ({})); if (!j.ok) throw new Error(j.description || `Telegram 回應 ${r.status}`);
+}
+async function flush() {
+  if (flushing) return; flushing = true;
+  while (outbox.length) { try { await tgSend(outbox[0]); outbox.shift(); } catch (e) { break; } }
+  flushing = false;
+}
+function notify(text, blob) { if (!cfg.token || !cfg.chat) return; outbox.push({ text, blob }); if (outbox.length > 50) outbox.shift(); flush(); }
+setInterval(() => { if (outbox.length) flush(); }, 30000);
+
+// ---- 停放紀錄 ----
+async function finalize(ev) {
+  const ph = (await photosOf(ev.sid)).sort((a, b) => a.t - b.t);
+  const after = ph.filter(p => p.t > ev.at && p.tag !== 'before');
+  for (let i = 0; i < after.length; i++) { if (i === 0) { after[0].tag = 'after'; await putPhoto(after[0]); } else await delPhoto(after[i].k); }
+  const within = ph.filter(p => p.t <= ev.at && p.tag !== 'before');
+  const keep = thinKeep(within.map(p => p.t));
+  for (const p of within) if (!keep.has(p.t)) await delPhoto(p.k);
+  const s = (await getStay(ev.sid)) || { id: ev.sid, start: ev.since };
+  await putStay(Object.assign(s, { plate: ev.plate, end: ev.at, open: false, gapMs: ev.gapMs || 0 }));
+}
+async function tick(manual) {
+  if (busy || !stream) return; busy = true;
+  try {
+    const now = Date.now(), diff = bayDiff(), plate = await readPlate();
+    const present = !!plate || (diff !== null && diff >= cfg.thresh);
+    $('readLine').textContent = `最近一次判斷：${present ? '有車' : '沒車'}　車號 ${plate ? fmtPlate(plate) : '未讀到'}　差異值 ${diff === null ? '未設基準' : diff.toFixed(1)}（門檻 ${cfg.thresh}）　${fmtTime(now).slice(11)}`;
+    if (manual || !running) { busy = false; return; }
+
+    if (st.occupied && st.lastTick && now - st.lastTick > cfg.interval * 3000) st.gapMs = (st.gapMs || 0) + (now - st.lastTick);
+    const events = step(st, cfg, present, plate, now);
+    const spot = cfg.spot ? `【${cfg.spot}】` : '';
+    const blob = await snapshot(`${cfg.spot} ${fmtTime(now)}`.trim());
+    const departed = events.find(e => e.type === 'depart'), arrived = events.find(e => e.type === 'arrive');
+
+    if (departed && blob) await putPhoto({ k: 'p' + now + 'd', sid: departed.sid, t: now, tag: '', blob });
+    if (departed) { await finalize(departed); notify(`${spot}離場\n車號：${fmtPlate(departed.plate)}\n進場：${fmtTime(departed.since)}\n離場：${fmtTime(departed.at)}\n停放：${fmtDur(departed.at - departed.since)}`, blob); }
+    if (arrived) {
+      await putStay({ id: arrived.sid, plate: arrived.plate, start: arrived.at, end: null, open: true, gapMs: 0 });
+      for (const p of await photosOf('pending')) { p.sid = arrived.sid; await putPhoto(p); }
+      const empty = (await photosOf('empty'))[0];
+      if (empty) await putPhoto({ k: 'b' + arrived.sid, sid: arrived.sid, t: empty.t, tag: 'before', blob: empty.blob });
+      notify(`${spot}進場\n車號：${fmtPlate(arrived.plate)}\n時間：${fmtTime(arrived.at)}`, blob);
+    }
+    if (blob) {
+      if (st.occupied) {
+        await putPhoto({ k: 'p' + now, sid: st.sid, t: now, tag: '', blob });
+        const s = await getStay(st.sid), bp = bestPlate(st.votes);
+        if (s && s.plate !== bp) { s.plate = bp; await putStay(s); }
+      } else if (!departed) {
+        if (present) await putPhoto({ k: 'p' + now, sid: 'pending', t: now, tag: '', blob });
+        else {
+          for (const p of await photosOf('pending')) await delPhoto(p.k);
+          await putPhoto({ k: 'empty-latest', sid: 'empty', t: now, tag: '', blob });   // 沒車：覆蓋同一張
+        }
+      }
+    }
+    store.set('pw2-state', st);
+    renderState(); if (events.length) renderStays();
+    say('runMsg', `記錄中，上次拍照 ${fmtTime(now).slice(11)}`, 'good');
+  } catch (e) { say('runMsg', '這次處理發生錯誤：' + (e && e.message || e), 'err'); }
+  busy = false;
+}
+
+// ---- 控制 ----
+async function keepAwake() { try { if ('wakeLock' in navigator && document.visibilityState === 'visible') wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (running && document.visibilityState === 'visible') keepAwake(); });
+
+async function openCam() {
+  $('btnCam').disabled = true;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      throw new Error('這個開啟方式不允許使用鏡頭。請改用 https 網址，或在手機上用本機伺服器以 http://localhost 開啟');
+    say('runMsg', '開啟鏡頭…');
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    video.srcObject = stream; await video.play(); drawOverlay();
+    for (const id of ['btnBay', 'btnPlate', 'btnRef', 'btnTest', 'btnStart']) $(id).disabled = false;
+    say('runMsg', '載入車牌辨識（第一次需要網路，約 10–30 秒）…');
+    try {
+      worker = await Tesseract.createWorker('eng');
+      await worker.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-' });
+      say('runMsg', '鏡頭與辨識已就緒', 'good');
+    } catch (e) { worker = null; say('runMsg', '車牌辨識載入失敗，仍可用空位基準判斷有沒有車，但不會有車號', 'err'); }
+  } catch (e) {
+    say('runMsg', '無法開啟鏡頭：' + (e.name === 'NotAllowedError' ? '鏡頭權限被拒絕' : e.message), 'err'); $('btnCam').disabled = false;
+  }
+}
+async function start() {
+  readForm();
+  if (!ref && !worker) return say('runMsg', '請先在空位時按「設為空位基準」', 'err');
+  if (!ref) say('runMsg', '尚未設定空位基準，只能靠讀到車牌判斷有車', 'err');
+  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+  running = true; await keepAwake();
+  timer = setInterval(() => tick(false), cfg.interval * 1000); tick(false);
+  $('btnStart').disabled = true; $('btnStop').disabled = false; $('btnDark').disabled = false; renderState();
+}
+function stop() {
+  running = false; clearInterval(timer);
+  if (wake) { wake.release().catch(() => {}); wake = null; }
+  $('btnStart').disabled = false; $('btnStop').disabled = true; $('btnDark').disabled = true;
+  say('runMsg', '已停止記錄'); renderState();
+}
+$('btnCam').onclick = openCam;
+$('btnBay').onclick = () => setEditing('bay');
+$('btnPlate').onclick = () => setEditing('plate');
+$('btnRef').onclick = () => { const v = bayVector(); if (!v) return; ref = v; store.set('pw2-ref', ref); say('runMsg', '已把目前畫面設為空位基準', 'good'); };
+$('btnTest').onclick = () => tick(true);
+$('btnStart').onclick = start;
+$('btnStop').onclick = stop;
+$('btnDark').onclick = () => $('dark').classList.add('on');
+$('dark').onclick = () => $('dark').classList.remove('on');
+$('btnSave').onclick = () => { readForm(); say('setMsg', '已儲存', 'good'); if (running) { clearInterval(timer); timer = setInterval(() => tick(false), cfg.interval * 1000); } };
+$('btnTg').onclick = async () => {
+  readForm(); if (!cfg.token || !cfg.chat) return say('setMsg', '請先填入 Bot Token 與 Chat ID', 'err');
+  say('setMsg', '發送中…');
+  try { await tgSend({ text: `${cfg.spot ? '【' + cfg.spot + '】' : ''}測試通知 ${fmtTime(Date.now())}` }); say('setMsg', '已送出，請到 Telegram 確認', 'good'); }
+  catch (e) { say('setMsg', '發送失敗：' + e.message, 'err'); }
+};
+$('btnCsv').onclick = async () => {
+  const list = (await allStays()).sort((a, b) => a.start - b.start);
+  const rows = [['車位', '車號', '進場', '離場', '停放分鐘', '記錄中斷分鐘']].concat(list.map(s => [cfg.spot, s.plate ? fmtPlate(s.plate) : '', fmtTime(s.start), s.open ? '' : fmtTime(s.end), s.open ? '' : Math.round((s.end - s.start) / 60000), Math.round((s.gapMs || 0) / 60000)]));
+  const csv = '﻿' + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `車位紀錄_${fmtTime(Date.now()).slice(0, 10).replace(/\//g, '')}.csv`; a.click();
+};
+let clearArmed = 0;
+$('btnClear').onclick = async () => {
+  if (Date.now() - clearArmed > 4000) { clearArmed = Date.now(); $('btnClear').textContent = '再按一次確認'; setTimeout(() => { $('btnClear').textContent = '全部清除'; }, 4000); return; }
+  await tx('photos', 'readwrite', s => s.clear()); await tx('stays', 'readwrite', s => s.clear());
+  st = newState(); store.set('pw2-state', st); $('btnClear').textContent = '全部清除'; renderStays(); renderState();
+};
+
+(async () => {
+  fillForm(); renderState(); drawOverlay();
+  try { db = await openDb(); renderStays(); }
+  catch (e) { say('runMsg', '這個開啟方式無法使用本機儲存，照片與紀錄存不下來', 'err'); }
+  setInterval(() => { if (running) renderState(); }, 30000);
+})();
+</script>
+</body>
+</html>
